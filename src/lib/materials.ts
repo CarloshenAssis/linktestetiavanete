@@ -1,4 +1,4 @@
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 
 export type MaterialCategory = "mensagens" | "imagens" | "pdfs";
 
@@ -19,27 +19,21 @@ export interface Material {
 
 export const AVATAR_SETTING_KEY = "avatar_url";
 
+type SiteSettings = Partial<Record<"verse_of_day" | typeof AVATAR_SETTING_KEY, string>>;
+
 export async function fetchAvatarUrl(): Promise<string | null> {
-  const { data } = await supabase
-    .from("site_settings")
-    .select("value")
-    .eq("key", AVATAR_SETTING_KEY)
-    .maybeSingle();
-  return data?.value ?? null;
+  const settings = await api<SiteSettings>("/settings").catch(() => null);
+  return settings?.avatar_url ?? null;
 }
 
 export async function fetchMaterials(category?: MaterialCategory, limit?: number) {
-  let q = supabase.from("materials").select("*").order("created_at", { ascending: false });
-  if (category) q = q.eq("category", category);
-  if (limit) q = q.limit(limit);
-  const { data, error } = await q;
-  if (error) throw error;
-  return (data ?? []) as Material[];
+  const rows = await api<Material[]>(category ? `/materials?category=${category}` : "/materials");
+  return limit ? rows.slice(0, limit) : rows;
 }
 
 export async function fetchVerse(): Promise<string> {
-  const { data } = await supabase.from("site_settings").select("value").eq("key", "verse_of_day").maybeSingle();
-  return data?.value ?? "";
+  const settings = await api<SiteSettings>("/settings").catch(() => null);
+  return settings?.verse_of_day ?? "";
 }
 
 export function shareWhatsApp(title: string, url: string) {

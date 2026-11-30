@@ -1,10 +1,11 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, useRef } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { api, jsonRequest, logout } from "@/lib/api";
+import { AdminOnly } from "@/components/AdminOnly";
 import { toast } from "sonner";
 import { fetchMaterials, fetchVerse, fetchAvatarUrl, AVATAR_SETTING_KEY, Material, MaterialCategory } from "@/lib/materials";
 import { compressPdf } from "@/lib/pdfCompress";
-import { deleteFromR2, FILE_TOO_LARGE_MESSAGE, MAX_UPLOAD_BYTES, r2KeyFromPublicUrl, uploadToR2 } from "@/lib/files";
+import { deleteFromR2, FILE_TOO_LARGE_MESSAGE, MAX_UPLOAD_BYTES, r2KeyFromPublicUrl, uploadExtension, uploadToR2 } from "@/lib/files";
 import avatarFallback from "@/assets/vanete-avatar.png";
 import { Trash2, Upload, LogOut, FileText, ImageIcon, MessageSquare, Camera } from "lucide-react";
 
@@ -15,30 +16,7 @@ export const Route = createFileRoute("/admin")({
 });
 
 function Admin() {
-  const navigate = useNavigate();
-  const [ready, setReady] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-
-  useEffect(() => {
-    (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) { navigate({ to: "/auth" }); return; }
-      const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", session.user.id);
-      const admin = (roles ?? []).some((r) => r.role === "admin");
-      setIsAdmin(admin);
-      setReady(true);
-    })();
-  }, [navigate]);
-
-  if (!ready) return <div className="py-20 text-center text-muted-foreground">Carregando...</div>;
-  if (!isAdmin) return (
-    <div className="py-20 text-center">
-      <p className="text-muted-foreground">Sua conta não tem permissão de administrador.</p>
-      <button onClick={async () => { await supabase.auth.signOut(); navigate({ to: "/auth" }); }} className="mt-4 px-4 py-2 rounded-full bg-primary text-primary-foreground">Sair</button>
-    </div>
-  );
-
-  return <AdminPanel />;
+  return <AdminOnly><AdminPanel /></AdminOnly>;
 }
 
 function AdminPanel() {
@@ -47,19 +25,32 @@ function AdminPanel() {
   const [materials, setMaterials] = useState<Material[]>([]);
 
   async function refresh() {
-    setVerse(await fetchVerse());
-    setMaterials(await fetchMaterials());
+    try {
+      const [updatedVerse, updatedMaterials] = await Promise.all([fetchVerse(), fetchMaterials()]);
+      setVerse(updatedVerse);
+      setMaterials(updatedMaterials);
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
   }
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { void refresh(); }, []);
 
   async function saveVerse() {
-    const { error } = await supabase.from("site_settings").upsert({ key: "verse_of_day", value: verse, updated_at: new Date().toISOString() });
-    if (error) toast.error(error.message); else toast.success("Versículo atualizado!");
+    try {
+      await api("/settings/verse_of_day", jsonRequest("PUT", { value: verse }));
+      toast.success("Versículo atualizado!");
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
   }
 
-  async function logout() {
-    await supabase.auth.signOut();
-    navigate({ to: "/" });
+  async function signOut() {
+    try {
+      await logout();
+      navigate({ to: "/" });
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
   }
 
   return (
@@ -69,12 +60,14 @@ function AdminPanel() {
           <h1 className="font-display text-3xl">Painel da Tia Vanete</h1>
           <p className="text-sm text-muted-foreground">Gerencie seus materiais e versículo do dia</p>
         </div>
-        <button onClick={logout} className="inline-flex items-center gap-2 px-4 py-2 rounded-full border hover:bg-muted">
+        <button onClick={signOut} className="inline-flex items-center gap-2 px-4 py-2 rounded-full border hover:bg-muted">
           <LogOut className="h-4 w-4" /> Sair
         </button>
       </header>
 
       <ProfilePhotoCard />
+
+      <PasswordForm />
 
       <div className="cloud-card p-5">
         <h2 className="font-display text-xl mb-3">🌟 Versículo do dia</h2>
@@ -110,6 +103,49 @@ function AdminPanel() {
   );
 }
 
+function PasswordForm() {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api("/auth/password", jsonRequest("POST", { current, next }));
+      setCurrent("");
+      setNext("");
+      toast.success("Senha atualizada!");
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const inputClass = "w-full px-4 py-3 rounded-2xl border border-input bg-background";
+  return (
+    <details className="cloud-card p-5">
+      <summary className="font-display text-xl cursor-pointer">Trocar senha</summary>
+      <form onSubmit={submit} className="mt-3 space-y-3">
+        <label className="block text-sm font-medium">
+          Senha atual
+          <input type="password" autoComplete="current-password" required value={current}
+            onChange={(event) => setCurrent(event.target.value)} className={inputClass} />
+        </label>
+        <label className="block text-sm font-medium">
+          Nova senha (pelo menos 10 caracteres)
+          <input type="password" autoComplete="new-password" required minLength={10} maxLength={1024} value={next}
+            onChange={(event) => setNext(event.target.value)} className={inputClass} />
+        </label>
+        <button disabled={saving} className="px-5 py-2 rounded-full bg-primary text-primary-foreground font-medium disabled:opacity-50">
+          {saving ? "Salvando..." : "Salvar nova senha"}
+        </button>
+      </form>
+    </details>
+  );
+}
+
 function CategoryIcon({ c }: { c: MaterialCategory }) {
   const cls = "h-9 w-9 p-2 rounded-xl bg-primary/30";
   if (c === "pdfs") return <FileText className={cls} />;
@@ -120,12 +156,16 @@ function CategoryIcon({ c }: { c: MaterialCategory }) {
 async function deleteMaterial(m: Material, refresh: () => void) {
   if (!confirm(`Excluir "${m.title}"?`)) return;
   try {
+    await api(`/materials/${m.id}`, { method: "DELETE" });
     const fileKey = r2KeyFromPublicUrl(m.file_path) ?? m.file_path;
-    await deleteFromR2(fileKey);
     const coverKey = r2KeyFromPublicUrl(m.cover_url);
-    if (coverKey && coverKey !== fileKey) await deleteFromR2(coverKey);
-    const { error } = await supabase.from("materials").delete().eq("id", m.id);
-    if (error) toast.error(error.message); else { toast.success("Excluído"); refresh(); }
+    let fileFailed = false;
+    for (const path of new Set([fileKey, coverKey])) {
+      if (path) await deleteFromR2(path).catch(() => { fileFailed = true; });
+    }
+    if (fileFailed) toast.error("Material excluído, mas um arquivo não pôde ser apagado.");
+    else toast.success("Excluído");
+    refresh();
   } catch (err) {
     toast.error((err as Error).message);
   }
@@ -146,14 +186,13 @@ function ProfilePhotoCard() {
     if (f.size > 10485760) { toast.error("Imagem maior que 10MB"); return; }
     setUploading(true);
     try {
-      const ext = f.name.split(".").pop() ?? "png";
+      const ext = uploadExtension(f.name, "png");
       const path = `avatars/${crypto.randomUUID()}.${ext}`;
-      const stored = await uploadToR2(path, f, f.type || "image/png");
       const previousUrl = await fetchAvatarUrl();
-      const { error } = await supabase.from("site_settings").upsert({
-        key: AVATAR_SETTING_KEY, value: stored.url, updated_at: new Date().toISOString(),
-      });
-      if (error) {
+      const stored = await uploadToR2(path, f, f.type || "image/png");
+      try {
+        await api(`/settings/${AVATAR_SETTING_KEY}`, jsonRequest("PUT", { value: stored.url }));
+      } catch (error) {
         await deleteFromR2(stored.path).catch(() => {});
         throw error;
       }
@@ -245,7 +284,7 @@ function UploadCard({ onUploaded }: { onUploaded: () => void }) {
           toast.error(FILE_TOO_LARGE_MESSAGE);
           return;
         }
-        const ext = toUpload.name.split(".").pop() ?? "bin";
+        const ext = uploadExtension(toUpload.name, "bin");
         path = `${category}/${crypto.randomUUID()}.${ext}`;
         const stored = await uploadToR2(path, toUpload, toUpload.type || "application/octet-stream");
         uploadedPaths.push(stored.path);
@@ -267,19 +306,18 @@ function UploadCard({ onUploaded }: { onUploaded: () => void }) {
 
       let coverUrl: string | null = null;
       if (category === "pdfs" && cover) {
-        const cext = cover.name.split(".").pop() ?? "png";
+        const cext = uploadExtension(cover.name, "png");
         const coverPath = `pdfs/covers/${crypto.randomUUID()}.${cext}`;
         const stored = await uploadToR2(coverPath, cover, cover.type || "image/png");
         uploadedPaths.push(stored.path);
         coverUrl = stored.url;
       }
 
-      const { error } = await supabase.from("materials").insert({
+      await api("/materials", jsonRequest("POST", {
         title, description: description || null, category,
         file_path: path, file_url: url, file_name: name, file_size: size, mime_type: mime,
         cover_url: coverUrl,
-      });
-      if (error) throw error;
+      }));
       published = true;
       toast.success("Material publicado! 🌈");
       setTitle(""); setDescription(""); setFile(null); setCover(null);
@@ -288,7 +326,7 @@ function UploadCard({ onUploaded }: { onUploaded: () => void }) {
       onUploaded();
     } catch (err) {
       if (!published) {
-        await Promise.all(uploadedPaths.map((p) => deleteFromR2(p).catch(() => {})));
+        for (const path of uploadedPaths) await deleteFromR2(path).catch(() => {});
       }
       toast.error((err as Error).message);
     } finally {
@@ -302,7 +340,7 @@ function UploadCard({ onUploaded }: { onUploaded: () => void }) {
       <div className="grid sm:grid-cols-2 gap-3">
         <div>
           <label className="text-sm font-medium block mb-1">Título</label>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} required
+          <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required
             className="w-full px-4 py-3 rounded-2xl border border-input bg-background" />
         </div>
         <div>

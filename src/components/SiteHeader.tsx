@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Heart } from "lucide-react";
 import { useEffect, useState } from "react";
 import avatar from "@/assets/vanete-avatar.png";
-import { supabase } from "@/integrations/supabase/client";
+import { AUTH_CHANGED, currentUser } from "@/lib/api";
 import { fetchAvatarUrl } from "@/lib/materials";
 
 export function SiteHeader() {
@@ -12,18 +12,19 @@ export function SiteHeader() {
   useEffect(() => {
     fetchAvatarUrl().then((url) => { if (url) setAvatarUrl(url); });
 
+    let active = true;
+    let request = 0;
     async function checkAdmin() {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) { setIsAdmin(false); return; }
-      const { data: roles } = await supabase
-        .from("user_roles")
-        .select("role")
-        .eq("user_id", session.user.id);
-      setIsAdmin((roles ?? []).some((r) => r.role === "admin"));
+      const latest = ++request;
+      const session = await currentUser().catch(() => null);
+      if (active && latest === request) setIsAdmin(session?.user?.role === "admin");
     }
-    checkAdmin();
-    const { data: sub } = supabase.auth.onAuthStateChange(() => { checkAdmin(); });
-    return () => sub.subscription.unsubscribe();
+    void checkAdmin();
+    window.addEventListener(AUTH_CHANGED, checkAdmin);
+    return () => {
+      active = false;
+      window.removeEventListener(AUTH_CHANGED, checkAdmin);
+    };
   }, []);
 
   return (
