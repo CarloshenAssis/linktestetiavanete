@@ -1,5 +1,7 @@
 import { Hono } from "hono";
+import type { MiddlewareHandler } from "hono";
 import { requireAdmin } from "./auth";
+import { verifyFilesToken } from "./security";
 import { fail, filePathValid, type Env } from "./http";
 import { FILE_TOO_LARGE_MESSAGE, MAX_UPLOAD_BYTES } from "../../src/lib/upload-limits";
 
@@ -42,7 +44,17 @@ async function withStorageLock<T>(env: Env["Bindings"], action: (signal: AbortSi
 
 export const files = new Hono<Env>();
 
-files.use("*", requireAdmin);
+const requireAdminOrToken: MiddlewareHandler<Env> = async (c, next) => {
+  const header = c.req.header("Authorization");
+  if (!header) return requireAdmin(c, next);
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const claims = c.env.FILES_TOKEN_SECRET && token ? await verifyFilesToken(c.env.FILES_TOKEN_SECRET, token) : null;
+  if (!claims) fail(401, "Entre novamente para acessar o painel.");
+  c.set("session", { token_hash: "", id: claims.sub, email: claims.email, role: "admin" });
+  await next();
+};
+
+files.use("*", requireAdminOrToken);
 
 files.get("/usage", async (c) => c.json({
   used: await bucketUsage(c.env.BUCKET, true),

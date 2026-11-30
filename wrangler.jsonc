@@ -23,7 +23,8 @@
   ],
   "vars": {
     "R2_PUBLIC_BASE": "https://pub-e9be11aeab4a431e8dc85a854ae160fe.r2.dev",
-    "STORAGE_LIMIT_BYTES": "5368709120"
+    "STORAGE_LIMIT_BYTES": "5368709120",
+    "ALLOWED_ORIGINS": "https://tiavanete.vercel.app"
   },
   "observability": { "enabled": false }
 }

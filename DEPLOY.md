@@ -66,3 +66,9 @@ A cópia do D1 contém dados de contas e sessões. Guarde-a em local privado. Os
 ## Backup no Google Drive (PR #4)
 
 A branch `feat/espaco-backup-drive` precisa ser atualizada com rebase sobre esta migração. O painel deve pedir o token em `POST /api/auth/files-token` e enviá-lo como `Authorization: Bearer <token>` ao Worker `tiavanete-files`, só para as funções de backup. Configure o mesmo segredo `FILES_TOKEN_SECRET` nos dois Workers. O token dura dez minutos. O Worker de backup deve validar a assinatura, a validade e o papel `admin`.
+
+## Endereço público (Vercel como proxy)
+
+O endereço público continua **https://tiavanete.vercel.app**. O projeto da Vercel não roda mais o site: o `vercel.json` repassa todos os caminhos para o Worker `tiavanete-app.carloshen.workers.dev` e acrescenta o cabeçalho secreto `x-origin-secret` (variável `TV_PROXY_SECRET` na Vercel = segredo `PROXY_SECRET` no Worker). Com ele, o Worker confia no `x-real-ip` da Vercel para os limites de tentativas. O Worker aceita a origem `https://tiavanete.vercel.app` (variável `ALLOWED_ORIGINS`).
+
+Os envios de arquivos não passam pela Vercel: o painel pede um token curto em `/api/auth/files-token` e envia o arquivo direto para `https://tiavanete-app.carloshen.workers.dev/api/files` (CORS liberado só para a origem acima).

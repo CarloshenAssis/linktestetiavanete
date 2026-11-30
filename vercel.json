@@ -1,0 +1,22 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'Sem instalação: a Vercel só faz o proxy para o Cloudflare'",
+  "buildCommand": "mkdir -p vercel-proxy-out && echo ok > vercel-proxy-out/proxy.txt",
+  "outputDirectory": "vercel-proxy-out",
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "https://tiavanete-app.carloshen.workers.dev/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": { "key": "x-origin-secret" },
+          "args": "$TV_PROXY_SECRET",
+          "env": ["TV_PROXY_SECRET"]
+        }
+      ]
+    }
+  ]
+}

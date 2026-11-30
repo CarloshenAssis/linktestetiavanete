@@ -10,6 +10,8 @@ export type Env = {
     R2_PUBLIC_BASE: string;
     STORAGE_LIMIT_BYTES: string;
     FILES_TOKEN_SECRET?: string;
+    PROXY_SECRET?: string;
+    ALLOWED_ORIGINS?: string;
   };
   Variables: { session: Session; body: unknown };
 };
@@ -18,11 +20,30 @@ export function fail(status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 503
   throw new HTTPException(status, { message });
 }
 
-export function csrfAllowed(request: Request): boolean {
-  if (request.method === "GET" || request.method === "HEAD") return true;
+/** Origins allowed to call the API: this Worker itself plus ALLOWED_ORIGINS (e.g. the Vercel proxy). */
+export function allowedOrigins(request: Request, extra?: string): string[] {
+  return [new URL(request.url).origin, ...(extra ?? "").split(",").map((o) => o.trim()).filter(Boolean)];
+}
+
+export function csrfAllowed(request: Request, extraOrigins?: string): boolean {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return true;
   const origin = request.headers.get("Origin");
   return request.headers.get("X-Requested-With") === "tiavanete"
-    && (origin === null || origin === new URL(request.url).origin);
+    && (origin === null || allowedOrigins(request, extraOrigins).includes(origin));
+}
+
+function sameSecret(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** True when the request came through the Vercel proxy (it sets x-origin-secret = PROXY_SECRET). */
+export function viaProxy(c: Context<Env>) {
+  const secret = c.env.PROXY_SECRET;
+  const given = c.req.header("x-origin-secret");
+  return Boolean(secret && given && sameSecret(given, secret));
 }
 
 export function jsonBody(c: Context<Env>): Record<string, unknown> {
@@ -34,6 +55,8 @@ export function jsonBody(c: Context<Env>): Record<string, unknown> {
 }
 
 export function clientIp(c: Context<Env>) {
+  // Behind the Vercel proxy every request comes from Vercel's IPs; Vercel overwrites x-real-ip with the visitor's IP.
+  if (viaProxy(c)) return c.req.header("x-real-ip") ?? c.req.header("CF-Connecting-IP") ?? "local";
   return c.req.header("CF-Connecting-IP") ?? "local";
 }
 

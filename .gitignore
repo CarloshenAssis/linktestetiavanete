@@ -34,3 +34,4 @@ dist-ssr
 
 # Cloudflare Worker bundle
 worker-bundle/
+vercel-proxy-out/
