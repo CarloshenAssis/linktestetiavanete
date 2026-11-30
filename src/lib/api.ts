@@ -1,3 +1,9 @@
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
+    super(message);
+  }
+}
+
 export async function api<T = void>(path: `/${string}`, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set("X-Requested-With", "tiavanete");
@@ -9,8 +15,11 @@ export async function api<T = void>(path: `/${string}`, options: RequestInit = {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
-    if (typeof data?.error === "string") throw new Error(data.error);
-    throw new Error("Não foi possível concluir. Tente de novo em instantes.");
+    throw new ApiError(
+      typeof data?.error === "string" ? data.error : "Não foi possível concluir. Tente de novo em instantes.",
+      response.status,
+      typeof data?.code === "string" ? data.code : undefined,
+    );
   }
   return data as T;
 }

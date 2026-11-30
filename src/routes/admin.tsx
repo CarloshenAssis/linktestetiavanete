@@ -1,11 +1,39 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, useRef } from "react";
 import { api, jsonRequest, logout } from "@/lib/api";
 import { AdminOnly } from "@/components/AdminOnly";
 import { toast } from "sonner";
-import { fetchMaterials, fetchVerse, fetchAvatarUrl, AVATAR_SETTING_KEY, Material, MaterialCategory } from "@/lib/materials";
+import {
+  fetchMaterials,
+  fetchVerse,
+  fetchAvatarUrl,
+  AVATAR_SETTING_KEY,
+  MATERIAL_CATEGORY_LABELS,
+  Material,
+  MaterialCategory,
+} from "@/lib/materials";
 import { compressPdf } from "@/lib/pdfCompress";
-import { deleteFromR2, FILE_TOO_LARGE_MESSAGE, MAX_UPLOAD_BYTES, r2KeyFromPublicUrl, uploadExtension, uploadToR2 } from "@/lib/files";
+import {
+  checkStorageSpace,
+  deleteFromR2,
+  fetchStorageUsage,
+  FILE_TOO_LARGE_MESSAGE,
+  formatBytes,
+  MAX_UPLOAD_BYTES,
+  onStorageUsageChange,
+  r2KeyFromPublicUrl,
+  uploadExtension,
+  uploadToR2,
+  type StorageUsage,
+} from "@/lib/files";
+import {
+  driveAuthUrl,
+  DRIVE_NEEDS_REAUTH,
+  DRIVE_NOT_CONNECTED,
+  fetchDriveStatus,
+  runDriveBackup,
+  type DriveStatus,
+} from "@/lib/drive";
 import avatarFallback from "@/assets/vanete-avatar.png";
 import { Trash2, Upload, LogOut, FileText, ImageIcon, MessageSquare, Camera } from "lucide-react";
 
@@ -16,7 +44,209 @@ export const Route = createFileRoute("/admin")({
 });
 
 function Admin() {
-  return <AdminOnly><AdminPanel /></AdminOnly>;
+  return (
+    <AdminOnly>
+      <AdminPanel />
+    </AdminOnly>
+  );
+}
+
+function StorageCard() {
+  const [usage, setUsage] = useState<StorageUsage | null>();
+  useEffect(() => {
+    let controller: AbortController;
+    function refresh(fresh = false) {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      void fetchStorageUsage(signal, fresh).then(
+        (result) => {
+          if (!signal.aborted) setUsage(result);
+        },
+        () => {
+          if (!signal.aborted) setUsage(null);
+        },
+      );
+    }
+    const unsubscribe = onStorageUsageChange(() => refresh(true));
+    refresh();
+    return () => {
+      unsubscribe();
+      controller.abort();
+    };
+  }, []);
+
+  const percent = usage ? Math.min(100, (usage.usedBytes / usage.limitBytes) * 100) : 0;
+  const color =
+    percent > 90 ? "accent-red-700" : percent >= 70 ? "accent-amber-600" : "accent-green-700";
+  return (
+    <section className="cloud-card space-y-3 p-5 text-xl" aria-labelledby="storage-heading">
+      <h2 id="storage-heading" className="font-display text-2xl">
+        Espaço do site
+      </h2>
+      {usage ? (
+        <>
+          <p className="font-semibold">
+            {formatBytes(usage.usedBytes, "MB")} de {formatBytes(usage.limitBytes, "MB")} usados
+          </p>
+          <progress
+            aria-label="Espaço do site usado"
+            className={`block h-6 w-full overflow-hidden rounded-full ${color}`}
+            value={percent}
+            max={100}
+          />
+          <p role="status">Ainda cabem {formatBytes(usage.freeBytes, "MB")}</p>
+        </>
+      ) : (
+        <p role="status">
+          {usage === null ? "Não foi possível ver o espaço agora." : "Vendo o espaço do site..."}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function DriveStatusCard() {
+  const [status, setStatus] = useState<DriveStatus | null>();
+  const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let request = 0;
+    function refresh() {
+      const current = ++request;
+      void fetchDriveStatus().then(
+        (result) => {
+          if (active && current === request) setStatus(result);
+        },
+        () => {
+          if (active && current === request) setStatus(null);
+        },
+      );
+    }
+    window.addEventListener("focus", refresh);
+    refresh();
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+
+  async function backupNow() {
+    setRunning(true);
+    try {
+      const lastBackup = await runDriveBackup();
+      setStatus((previous) => previous && { ...previous, lastBackup });
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      void fetchDriveStatus().then(setStatus, () => {});
+      setRunning(false);
+    }
+  }
+
+  const last = status?.lastBackup;
+  const health = status?.health;
+  const warning = health && health.status !== "ok" ? health : null;
+  const alertEmail = status?.alertEmail;
+  const buttonClass =
+    "inline-flex w-fit items-center justify-center rounded-full bg-sky-800 px-5 py-3 text-lg font-semibold text-white hover:bg-sky-900 disabled:opacity-60";
+  return (
+    <section
+      className="cloud-card flex flex-col items-start gap-3 p-5 text-lg"
+      aria-labelledby="drive-heading"
+    >
+      <h2 id="drive-heading" className="font-display text-2xl">
+        Cópia no Google Drive
+      </h2>
+      {warning && (
+        <div
+          role="alert"
+          className="w-full space-y-3 rounded-xl border-2 border-red-800 bg-red-50 p-5 text-xl text-red-950"
+        >
+          <p className="text-2xl font-bold">{warning.message}</p>
+          <p>{warning.action}</p>
+          {warning.problem === "google_needs_reauth" && (
+            <a
+              href={warning.actionUrl || driveAuthUrl()}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex rounded-xl bg-red-800 px-5 py-4 text-xl font-bold text-white hover:bg-red-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-900"
+            >
+              Ligar o Google Drive de novo
+            </a>
+          )}
+        </div>
+      )}
+      {status?.connected ? (
+        <>
+          <p>Google Drive ligado.</p>
+          {last ? (
+            <div role="status">
+              <p>
+                Último backup em{" "}
+                {new Intl.DateTimeFormat("pt-BR", {
+                  dateStyle: "short",
+                  timeStyle: "short",
+                  timeZone: "America/Sao_Paulo",
+                }).format(new Date(last.at))}
+                .
+              </p>
+              <p>
+                Arquivos copiados: {last.copied}. Com falha: {last.failed}. Faltam: {last.remaining}
+                .
+              </p>
+            </div>
+          ) : (
+            <p>A primeira cópia ainda está por fazer.</p>
+          )}
+          <button type="button" onClick={backupNow} disabled={running} className={buttonClass}>
+            {running ? "Fazendo backup..." : "Fazer backup agora"}
+          </button>
+        </>
+      ) : warning?.problem === "google_needs_reauth" ? null : (
+        <p role="status">
+          {status === undefined
+            ? "Vendo a ligação com o Google Drive..."
+            : status === null
+              ? "Não foi possível ver o Google Drive agora."
+              : status.needsReauth
+                ? DRIVE_NEEDS_REAUTH
+                : DRIVE_NOT_CONNECTED}
+        </p>
+      )}
+      {status?.configured && !status.connected && warning?.problem !== "google_needs_reauth" && (
+        <a href={driveAuthUrl()} target="_blank" rel="noreferrer" className={buttonClass}>
+          Ligar o Google Drive
+        </a>
+      )}
+      {status?.configured && alertEmail && !alertEmail.enabled && (
+        <div
+          role="status"
+          className="w-full space-y-2 rounded-xl border-2 border-amber-700 bg-amber-50 p-4 text-amber-950"
+        >
+          <p className="text-xl font-bold">Aviso por e-mail desligado</p>
+          <p>
+            {alertEmail.needsReauth
+              ? `O Gmail ${alertEmail.sender} perdeu a permissão de enviar os avisos. O Carlos precisa ligar de novo.`
+              : `O Carlos ainda precisa ligar o Gmail ${alertEmail.sender}, que envia os avisos da cópia.`}{" "}
+            Os avisos continuam aparecendo aqui no painel.
+          </p>
+          <a
+            href={alertEmail.authUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex font-semibold text-amber-900 underline"
+          >
+            Ligar o aviso por e-mail (só para o Carlos)
+          </a>
+        </div>
+      )}
+      <Link to="/enviar-drive" className={buttonClass}>
+        📁 Guardar arquivos no meu Google Drive
+      </Link>
+    </section>
+  );
 }
 
 function AdminPanel() {
@@ -65,6 +295,8 @@ function AdminPanel() {
         </button>
       </header>
 
+      <StorageCard />
+      <DriveStatusCard />
       <ProfilePhotoCard />
 
       <PasswordForm />
@@ -284,6 +516,7 @@ function UploadCard({ onUploaded }: { onUploaded: () => void }) {
           toast.error(FILE_TOO_LARGE_MESSAGE);
           return;
         }
+        if (category === "pdfs" && cover) await checkStorageSpace(toUpload.size + cover.size);
         const ext = uploadExtension(toUpload.name, "bin");
         path = `${category}/${crypto.randomUUID()}.${ext}`;
         const stored = await uploadToR2(path, toUpload, toUpload.type || "application/octet-stream");
@@ -347,9 +580,9 @@ function UploadCard({ onUploaded }: { onUploaded: () => void }) {
           <label className="text-sm font-medium block mb-1">Categoria</label>
           <select value={category} onChange={(e) => setCategory(e.target.value as MaterialCategory)}
             className="w-full px-4 py-3 rounded-2xl border border-input bg-background">
-            <option value="mensagens">Mensagens</option>
-            <option value="imagens">Imagens</option>
-            <option value="pdfs">PDFs</option>
+            <option value="mensagens">{MATERIAL_CATEGORY_LABELS.mensagens}</option>
+            <option value="imagens">{MATERIAL_CATEGORY_LABELS.imagens}</option>
+            <option value="pdfs">{MATERIAL_CATEGORY_LABELS.pdfs}</option>
           </select>
         </div>
       </div>
