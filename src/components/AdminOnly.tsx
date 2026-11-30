@@ -1,41 +1,58 @@
-import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { currentUser, logout } from "@/lib/api";
 import { toast } from "sonner";
 
 export function AdminOnly({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
-  const [status, setStatus] = useState<"loading" | "admin" | "denied" | "error">("loading");
+  const [access, setAccess] = useState<"loading" | "admin" | "denied">("loading");
 
   useEffect(() => {
     let active = true;
-    currentUser().then(({ user }) => {
+    async function checkAccess() {
+      const { user } = await currentUser();
       if (!active) return;
-      if (!user) { navigate({ to: "/auth" }); return; }
-      setStatus(user.role === "admin" ? "admin" : "denied");
-    }).catch(() => { if (active) setStatus("error"); });
-    return () => { active = false; };
+      if (!user) {
+        await navigate({ to: "/auth", replace: true });
+        return;
+      }
+      setAccess(user.role === "admin" ? "admin" : "denied");
+    }
+
+    void checkAccess().catch(() => {
+      if (active) setAccess("denied");
+    });
+    return () => {
+      active = false;
+    };
   }, [navigate]);
 
-  if (status === "admin") return children;
-  if (status === "loading") return <div className="py-20 text-center text-muted-foreground">Carregando...</div>;
-  if (status === "error") return (
-    <div className="py-20 text-center text-muted-foreground">
-      Não foi possível abrir o painel. Recarregue a página e tente de novo.
-    </div>
-  );
-
-  return (
-    <div className="py-20 text-center">
-      <p className="text-muted-foreground">Esta conta não tem acesso ao painel.</p>
-      <button onClick={async () => {
-        try {
-          await logout();
-          navigate({ to: "/auth" });
-        } catch (error) {
-          toast.error((error as Error).message);
-        }
-      }} className="mt-4 px-4 py-2 rounded-full bg-primary text-primary-foreground">Sair</button>
-    </div>
-  );
+  if (access === "loading") {
+    return (
+      <p className="py-20 text-center text-lg" role="status">
+        Carregando...
+      </p>
+    );
+  }
+  if (access === "denied") {
+    return (
+      <div className="py-20 text-center text-lg">
+        <p>Sua conta não tem permissão de administrador.</p>
+        <button
+          onClick={async () => {
+            try {
+              await logout();
+              await navigate({ to: "/auth", replace: true });
+            } catch (error) {
+              toast.error((error as Error).message);
+            }
+          }}
+          className="mt-4 rounded-full bg-sky-800 px-6 py-3 font-semibold text-white hover:bg-sky-900"
+        >
+          Sair
+        </button>
+      </div>
+    );
+  }
+  return children;
 }

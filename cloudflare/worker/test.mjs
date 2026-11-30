@@ -363,6 +363,7 @@ test("health, CORS, removed migration route, HEAD and DELETE", async (t) => {
   }
   for (const origin of [
     "https://tiavanete-app.carloshen.workers.dev",
+    "https://tiavanete-app-preview.carloshen.workers.dev",
     FRONTEND_ORIGIN,
     "https://tiavanete-preview.vercel.app",
     "http://localhost:3000",

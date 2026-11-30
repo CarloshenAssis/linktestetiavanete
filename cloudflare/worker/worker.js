@@ -1,6 +1,9 @@
 const PUBLIC_BASE = "https://pub-e9be11aeab4a431e8dc85a854ae160fe.r2.dev";
 const MAX_UPLOAD = 200 * 1024 * 1024;
-const EXTRA_ORIGINS = ["https://tiavanete-app.carloshen.workers.dev"];
+const EXTRA_ORIGINS = [
+  "https://tiavanete-app.carloshen.workers.dev",
+  "https://tiavanete-app-preview.carloshen.workers.dev",
+];
 const DEFAULT_STORAGE_LIMIT = 5 * 1024 ** 3;
 const STORAGE_FULL_MESSAGE =
   "O espaço do site acabou (limite de 5 GB). Apague materiais antigos ou fale com o Carlos antes de enviar mais.";
