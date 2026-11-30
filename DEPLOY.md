@@ -1,105 +1,68 @@
-# Guia de publicação — Site da Tia Vanete
+# Site da Tia Vanete na Cloudflare
 
-O código já está **conectado ao seu novo Supabase** (`ixoiwfqsyetyrivxrmbe`) pelo
-arquivo `.env`, o build foi testado e gera saída pronta para a Vercel. Faltam
-**3 passos** que só podem ser feitos com o seu login (eu não tenho acesso ao
-painel do Supabase nem ao da Vercel).
+O Worker `tiavanete-app` serve o site e atende os pedidos em `/api/`. O D1 `tiavanete-db` guarda materiais, comentários, configurações e contas. O R2 `tiavanete-materials` guarda as imagens, PDFs e outros arquivos. Os endereços públicos dos arquivos continuam os mesmos.
 
----
+O painel fica em `/admin`. Tia Vanete pode entrar com o e-mail e a senha que já usava. No painel, **Trocar senha** atualiza a senha e encerra as sessões nos outros aparelhos.
 
-## Passo 1 — Criar as tabelas no Supabase
+## Testar no computador
 
-1. Abra o **SQL Editor** do seu projeto:
-   https://supabase.com/dashboard/project/ixoiwfqsyetyrivxrmbe/sql/new
-2. Abra o arquivo [`supabase/setup.sql`](supabase/setup.sql) deste projeto,
-   copie **todo** o conteúdo e cole no editor.
-3. Clique em **Run**.
+Os comandos abaixo são para quem cuida do site. Use Node.js 24 ou mais recente. Com a exportação em `/workspace/supabase-export` e os pacotes instalados, execute os comandos abaixo.
 
-Isso cria tudo de uma vez (pode rodar de novo sem problema):
-
-- Tabelas: `user_roles`, `site_settings`, `materials`, `comments`
-- Função que torna **o primeiro cadastro automaticamente admin** (a Tia Vanete)
-- Função de curtir sem login (`like_material`)
-
-O script ainda cria o bucket antigo `materials` no Supabase Storage. **O site não
-usa mais esse bucket:** leitura vem das URLs já salvas no banco, e o painel envia
-e apaga arquivos no Cloudflare R2 (veja **Arquivos (R2)** no passo 3).
-
----
-
-## Passo 2 — Liberar login imediato (sem confirmação de e-mail)
-
-Por padrão o Supabase exige confirmar o e-mail antes de entrar. Para a Tia Vanete
-conseguir entrar logo após criar a conta:
-
-1. Abra: https://supabase.com/dashboard/project/ixoiwfqsyetyrivxrmbe/auth/providers
-2. Em **Email**, **desligue** a opção **"Confirm email"** e salve.
-
-(Se preferir manter ligado, é só confirmar pelo e-mail que chega após o cadastro.)
-
-### Criar a conta de admin
-
-- Rode o site (Passo 3) e acesse **`/auth`**.
-- Clique em **"Primeiro acesso? Criar conta"**, use o **e-mail e senha** da Tia
-  Vanete e crie a conta.
-- Como é o **primeiro usuário**, ele vira **admin** automaticamente e já pode
-  postar materiais no painel `/admin`.
-
----
-
-## Passo 3 — Publicar grátis na Vercel
-
-O jeito mais simples e gratuito é conectar o repositório do GitHub:
-
-1. Entre em https://vercel.com com sua conta GitHub.
-2. **Add New… → Project** e selecione o repositório `linktestetiavanete`.
-3. A Vercel já detecta o build pelo `vercel.json` deste projeto. Pode deixar tudo
-   no padrão:
-   - **Build Command:** `npm run build`
-   - **Install Command:** `npm install`
-   - **Framework Preset:** Other
-4. Em **Settings → Environment Variables**, adicione as mesmas chaves do `.env`
-   (o modelo está em [`.env.example`](.env.example)):
-   `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_URL`,
-   `SUPABASE_PUBLISHABLE_KEY` (a chave **anon** é pública, pode usar à vontade) e
-   `VITE_FILES_WORKER_URL`.
-5. Clique em **Deploy**.
-
-### Arquivos (R2)
-
-Os arquivos publicados (PDF, imagem, texto, capa e foto de perfil) ficam no
-bucket R2 `tiavanete-materials`. O painel admin grava e apaga pela variável:
-
-```bash
-VITE_FILES_WORKER_URL=https://tiavanete-files.carloshen.workers.dev
+```sh
+npm run check
+npm test
+node scripts/build-import-sql.mjs
+npm run build
+npm run build:worker
+npx wrangler d1 migrations apply DB --local
+npx wrangler d1 execute DB --local --file /workspace/supabase-export/secrets/tiavanete-d1-import.sql
+npx wrangler dev --local --port 8799
 ```
 
-É uma URL pública (não é segredo). Se a variável não estiver definida, o site
-usa esse mesmo endereço. O Worker só aceita upload e exclusão com o token da
-sessão Supabase de um admin (`Authorization: Bearer …`). Cada arquivo pode ter
-no máximo **95 MB** (o plano gratuito do Worker recusa corpos acima de 100 MB).
-Quem visita o site só lê `file_url` / `cover_url` / `avatar_url` já gravados no
-banco — login e tabelas continuam no Supabase.
+Em outro terminal, rode `scripts/smoke.sh http://localhost:8799`. Para testar também o painel, crie uma conta de teste no D1 local e passe o e-mail e o caminho de um arquivo privado com a senha como argumentos adicionais. Use `localhost` para o teste do cookie seguro. O R2 local começa vazio. Os arquivos já publicados continuam apontando para o R2 público.
 
-> Já enviei a configuração do Nitro para o preset **vercel**, então o build gera
-> `.vercel/output` e a Vercel serve o site (SSR) automaticamente.
+## Publicar
 
-### Alternativa por linha de comando
+1. Confira os nomes e vínculos do Worker, do banco e do bucket em `wrangler.jsonc`. Use um plano do Workers que tenha tempo de CPU suficiente para verificar as senhas bcrypt antigas.
+2. Gere o site e o Worker com `npm run build` e `npm run build:worker`. A publicação usa `dist/client` e `worker-bundle/index.js`. O servidor que o Vite gera durante o build serve para montar o HTML inicial.
+3. Aplique a migração com `npx wrangler d1 migrations apply DB --remote`. Antes da primeira importação, faça uma cópia do banco se ele já tiver dados. Na troca de hospedagem, combine uma pausa nas alterações do painel e confirme que a exportação está atualizada.
+4. Só na carga inicial, execute `npx wrangler d1 execute DB --remote --file /workspace/supabase-export/secrets/tiavanete-d1-import.sql`. A carga apaga os dados atuais antes de importar. Guarde o SQL em local privado, pois ele contém os hashes das senhas.
+5. Publique com `npx wrangler deploy worker-bundle/index.js --no-bundle`. Para publicar pela API da Cloudflare, envie `dist/client` com a API de Static Assets e use o token de envio dos assets no upload do módulo único `worker-bundle/index.js`. Configure os mesmos vínculos, variáveis e roteamento de assets de `wrangler.jsonc`.
+6. Abra a página inicial e o painel no endereço `workers.dev`. Confira os materiais e o login antes de trocar o link divulgado.
+
+## Redefinir a senha do painel
+
+Se Tia Vanete esquecer a senha, quem cuida do site pode criar uma nova. Em Bash, gere um hash a partir da senha digitada.
 
 ```bash
-npm i -g vercel
-vercel login
-vercel --prod
+read -rs -p 'Nova senha (pelo menos 10 caracteres): ' nova_senha
+printf '\n'
+printf '%s\n' "$nova_senha" | node scripts/hash-password.mjs
+unset nova_senha
 ```
 
----
+Em um arquivo privado chamado `reset.sql`, coloque o resultado no lugar de `COLE_O_HASH_AQUI` e informe o e-mail da conta.
 
-## Depois de publicar
+```sql
+UPDATE users SET password_hash = 'COLE_O_HASH_AQUI'
+WHERE role = 'admin' AND email = 'EMAIL_DA_CONTA';
 
-- Pegue a URL da Vercel (ex.: `https://linktestetiavanete.vercel.app`).
-- No Supabase **Auth → URL Configuration**, adicione essa URL em **Site URL** e
-  **Redirect URLs** para o login funcionar 100%:
-  https://supabase.com/dashboard/project/ixoiwfqsyetyrivxrmbe/auth/url-configuration
+DELETE FROM sessions WHERE user_id IN (
+  SELECT id FROM users WHERE role = 'admin' AND email = 'EMAIL_DA_CONTA'
+);
+```
 
-Pronto! O site fica no ar com carrosséis de Mensagens, Imagens e PDFs, curtir e
-comentar sem login, download de PDFs e o painel admin da Tia Vanete. 🌈
+Execute `npx wrangler d1 execute DB --remote --file CAMINHO_PRIVADO/reset.sql`. Apague o arquivo depois e informe a nova senha à Tia Vanete por um canal privado.
+
+## Cópia de segurança do banco
+
+```sh
+umask 077
+npx wrangler d1 export DB --remote --output CAMINHO_PRIVADO/tiavanete-backup.sql
+```
+
+A cópia do D1 contém dados de contas e sessões. Guarde-a em local privado. Os arquivos do R2 precisam de uma cópia própria.
+
+## Backup no Google Drive (PR #4)
+
+A branch `feat/espaco-backup-drive` precisa ser atualizada com rebase sobre esta migração. O painel deve pedir o token em `POST /api/auth/files-token` e enviá-lo como `Authorization: Bearer <token>` ao Worker `tiavanete-files`, só para as funções de backup. Configure o mesmo segredo `FILES_TOKEN_SECRET` nos dois Workers. O token dura dez minutos. O Worker de backup deve validar a assinatura, a validade e o papel `admin`.

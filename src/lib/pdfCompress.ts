@@ -13,7 +13,7 @@ const JPEG_QUALITY = 0.7;
 export async function compressPdf(file: File): Promise<File> {
   try {
     const buffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+    const pdf = await pdfjsLib.getDocument({ data: buffer, isEvalSupported: false }).promise;
     const out = await PDFDocument.create();
 
     for (let i = 1; i <= pdf.numPages; i++) {

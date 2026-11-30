@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tiavanete-app",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tiavanete-db",
+      "database_id": "f5b3541a-ddd2-4b43-8fbb-e6bbc62224e6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "tiavanete-materials" }
+  ],
+  "vars": {
+    "R2_PUBLIC_BASE": "https://pub-e9be11aeab4a431e8dc85a854ae160fe.r2.dev",
+    "STORAGE_LIMIT_BYTES": "5368709120"
+  },
+  "observability": { "enabled": false }
+}

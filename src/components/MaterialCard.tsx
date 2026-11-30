@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Heart, MessageCircle, Share2, Download, FileText, X } from "lucide-react";
 import { Material, shareWhatsApp, shareFacebook } from "@/lib/materials";
-import { supabase } from "@/integrations/supabase/client";
+import { api, jsonRequest } from "@/lib/api";
 import { toast } from "sonner";
 
 export function MaterialCard({ material }: { material: Material }) {
@@ -18,12 +18,14 @@ export function MaterialCard({ material }: { material: Material }) {
     if (liked) return;
     setLiked(true);
     setLikes((n) => n + 1);
-    const { data, error } = await supabase.rpc("like_material", { _material_id: material.id });
-    if (error) {
+    try {
+      const result = await api<{ likes_count: number }>(`/materials/${material.id}/like`, { method: "POST" });
+      setLikes(result.likes_count);
+    } catch (error) {
       setLiked(false);
       setLikes((n) => n - 1);
-      toast.error("Não foi possível curtir agora");
-    } else if (typeof data === "number") setLikes(data);
+      toast.error((error as Error).message);
+    }
   }
 
   return (
@@ -178,34 +180,40 @@ function Lightbox({ children, onClose }: { children: React.ReactNode; onClose: (
   );
 }
 
+type Comment = { id: string; author_name: string; content: string; created_at: string };
+
 function Comments({ materialId }: { materialId: string }) {
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
-  const [list, setList] = useState<{ id: string; author_name: string; content: string; created_at: string | null }[]>([]);
+  const [list, setList] = useState<Comment[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [sending, setSending] = useState(false);
+  const path = `/materials/${materialId}/comments` as const;
 
-  async function load() {
-    const { data } = await supabase
-      .from("comments")
-      .select("id,author_name,content,created_at")
-      .eq("material_id", materialId)
-      .order("created_at", { ascending: false });
-    setList(data ?? []);
-    setLoaded(true);
-  }
   useEffect(() => {
-    if (!loaded) load();
-  }, [loaded]);
+    let active = true;
+    api<Comment[]>(path).then((comments) => {
+      if (active) {
+        setList(comments);
+        setLoaded(true);
+      }
+    }).catch((error: Error) => { if (active) toast.error(error.message); });
+    return () => { active = false; };
+  }, [path]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !content.trim()) return;
-    const { error } = await supabase.from("comments").insert({ material_id: materialId, author_name: name, content });
-    if (error) toast.error("Erro ao comentar");
-    else {
+    if (!name.trim() || !content.trim() || sending) return;
+    setSending(true);
+    try {
+      const comment = await api<Comment>(path, jsonRequest("POST", { author_name: name, content }));
+      setList((comments) => [comment, ...comments]);
       setContent("");
       toast.success("Comentário enviado!");
-      load();
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSending(false);
     }
   }
 
@@ -227,7 +235,7 @@ function Comments({ materialId }: { materialId: string }) {
           rows={2}
           maxLength={1000}
         />
-        <button className="px-4 py-2 rounded-full bg-primary text-primary-foreground text-sm font-medium">Enviar</button>
+        <button disabled={!loaded || sending} className="px-4 py-2 rounded-full bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50">Enviar</button>
       </form>
       <div className="space-y-2 max-h-48 overflow-y-auto">
         {list.map((c) => (
@@ -236,7 +244,7 @@ function Comments({ materialId }: { materialId: string }) {
             <span className="text-foreground/90">{c.content}</span>
           </div>
         ))}
-        {list.length === 0 && <p className="text-xs text-muted-foreground">Seja o primeiro a comentar 💕</p>}
+        {loaded && list.length === 0 && <p className="text-xs text-muted-foreground">Seja o primeiro a comentar 💕</p>}
       </div>
     </div>
   );
