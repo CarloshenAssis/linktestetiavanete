@@ -9,14 +9,21 @@ No Google Cloud, habilite a API do Google Drive e crie um cliente OAuth do tipo 
 No diretório `cloudflare/worker`, com o Wrangler autenticado na conta da Cloudflare, configure os segredos e publique.
 
 ```bash
-wrangler secret put SUPABASE_ANON_KEY
-wrangler secret put MIGRATE_SECRET
+wrangler secret put FILES_TOKEN_SECRET
 wrangler secret put GOOGLE_CLIENT_ID
 wrangler secret put GOOGLE_CLIENT_SECRET
 wrangler deploy
 ```
 
 Também é possível enviar `worker.js` diretamente pela API da Cloudflare como módulo ES. Use os bindings, as variáveis e o cron do `wrangler.toml` e preserve os segredos já configurados. Depois de publicar, abra **Ligar o Google Drive** no painel e autorize a conta da Tia Vanete.
+
+## Migração para o tiavanete-app
+
+O front-end deve fazer `POST /api/auth/files-token` no `tiavanete-app`, na mesma origem do site, com o cookie da sessão e o cabeçalho `X-Requested-With: tiavanete`. Use o token de curta duração retornado no cabeçalho `Authorization: Bearer <token>` ao chamar as rotas protegidas do `tiavanete-files`.
+
+Configure o segredo `FILES_TOKEN_SECRET` com o mesmo valor nos dois Workers. O backup lê a tabela `materials` do banco D1 `tiavanete-db`, compartilhado com o `tiavanete-app` e configurado no `wrangler.toml` com o binding `DB`.
+
+O CORS já permite `https://tiavanete-app.carloshen.workers.dev` e `https://tiavanete.vercel.app`. Se o site mudar de domínio, inclua a nova origem em `EXTRA_ORIGINS` no `worker.js`.
 
 ## Pastas e avisos da cópia
 
@@ -46,7 +53,6 @@ Se o Carlos trocar a senha do Google ou remover o acesso do app, o painel mostra
 | `GET /usage`                                     | Mostra o espaço ocupado no R2 e o limite do site.                                                 |
 | `PUT ou POST /upload?path=`                      | Envia um arquivo ao R2. Aceita também formulário multipart.                                       |
 | `HEAD ou DELETE /object?path=`                   | Consulta ou exclui um arquivo do R2.                                                              |
-| `POST /migrate`                                  | Copia arquivos do Supabase para o R2 com o cabeçalho `x-migrate-secret`.                          |
 | `GET /google/auth-start`, `GET /google/callback` | Ligam a conta autorizada do Google Drive.                                                         |
 | `GET /google/alert-sender/auth-start`            | Liga o Gmail que envia os avisos (`ALERT_SENDER_EMAIL`). Volta por `/google/callback`.            |
 | `GET /google/status`                             | Mostra a ligação do Drive, o último lote do backup e se o aviso por e-mail está ligado.           |
@@ -54,4 +60,4 @@ Se o Carlos trocar a senha do Google ou remover o acesso do app, o painel mostra
 | `GET ou POST /drive/folders`                     | Lista ou cria pastas para arquivos pessoais.                                                      |
 | `POST /drive/upload-session`                     | Cria a sessão para o navegador enviar o arquivo direto ao Drive.                                  |
 
-As rotas de espaço, upload, exclusão, status, backup manual e arquivos pessoais exigem uma sessão de administrador do Supabase.
+As rotas de espaço, upload, exclusão, status, backup manual e arquivos pessoais exigem um token de administrador emitido pelo `tiavanete-app`.

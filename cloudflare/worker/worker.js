@@ -1,6 +1,6 @@
 const PUBLIC_BASE = "https://pub-e9be11aeab4a431e8dc85a854ae160fe.r2.dev";
 const MAX_UPLOAD = 200 * 1024 * 1024;
-const EXTRA_ORIGINS = []; // add custom domains here
+const EXTRA_ORIGINS = ["https://tiavanete-app.carloshen.workers.dev"];
 const DEFAULT_STORAGE_LIMIT = 5 * 1024 ** 3;
 const STORAGE_FULL_MESSAGE =
   "O espaço do site acabou (limite de 5 GB). Apague materiais antigos ou fale com o Carlos antes de enviar mais.";
@@ -65,7 +65,7 @@ function corsHeaders(req) {
   } catch {}
   const h = {
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, x-migrate-secret, x-file-path",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, x-file-path",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -87,23 +87,37 @@ function cleanPath(p) {
 }
 const publicUrl = (k) => `${PUBLIC_BASE}/${k.split("/").map(encodeURIComponent).join("/")}`;
 
+const b64url = (bytes) =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64url = (text) =>
+  Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+// Verifies the short-lived admin token issued by tiavanete-app (POST /api/auth/files-token).
+async function verifyFilesToken(secret, token, now = Math.floor(Date.now() / 1000)) {
+  const [version, payload, signature, extra] = token.split(".");
+  if (version !== "v1" || extra !== undefined || !/^[\w-]+$/.test(payload ?? "") || !/^[\w-]{43}$/.test(signature ?? ""))
+    return null;
+  try {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    const sig = fromB64url(signature);
+    if (b64url(sig) !== signature || !(await crypto.subtle.verify("HMAC", key, sig, enc.encode(`v1.${payload}`)))) return null;
+    const claims = JSON.parse(new TextDecoder().decode(fromB64url(payload)));
+    if (typeof claims.sub !== "string" || !claims.sub || typeof claims.email !== "string" || claims.role !== "admin" ||
+        !Number.isSafeInteger(claims.exp) || claims.exp <= now) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
 async function requireAdmin(req, env) {
   const auth = req.headers.get("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return { error: "missing bearer token", status: 401 };
-  const base = env.SUPABASE_URL;
-  const h = { apikey: env.SUPABASE_ANON_KEY, Authorization: auth };
-  const ur = await fetch(`${base}/auth/v1/user`, { headers: h });
-  if (!ur.ok) return { error: "invalid session", status: 401 };
-  const user = await ur.json();
-  if (!user || !user.id) return { error: "invalid session", status: 401 };
-  const rr = await fetch(
-    `${base}/rest/v1/user_roles?select=role&user_id=eq.${encodeURIComponent(user.id)}&role=eq.admin`,
-    { headers: h },
-  );
-  if (!rr.ok) return { error: "role check failed", status: 403 };
-  const rows = await rr.json();
-  if (!Array.isArray(rows) || rows.length === 0) return { error: "admin only", status: 403 };
-  return { user };
+  if (!env.FILES_TOKEN_SECRET) return { error: "auth not configured", status: 503 };
+  const claims = await verifyFilesToken(env.FILES_TOKEN_SECRET, auth.slice(7).trim());
+  if (!claims) return { error: "invalid session", status: 401 };
+  return { user: { id: claims.sub, email: claims.email } };
 }
 
 async function putStream(env, key, body, len, contentType, cacheControl) {
@@ -221,53 +235,6 @@ async function storageFull(req, env, path, incomingSize) {
     { error: "storage_full", message: STORAGE_FULL_MESSAGE, usedBytes, limitBytes },
     413,
   );
-}
-
-async function migrate(req, env) {
-  if (!env.MIGRATE_SECRET || req.headers.get("x-migrate-secret") !== env.MIGRATE_SECRET)
-    return json(req, { error: "forbidden" }, 403);
-  const { keys, skipExisting } = await req.json();
-  if (!Array.isArray(keys) || keys.length > 40)
-    return json(req, { error: "keys must be an array of <= 40" }, 400);
-  const results = [];
-  let changed = false;
-  for (const raw of keys) {
-    const key = cleanPath(raw);
-    if (!key) {
-      results.push({ key: raw, ok: false, error: "bad key" });
-      continue;
-    }
-    try {
-      if (skipExisting) {
-        const h = await env.BUCKET.head(key);
-        if (h) {
-          results.push({ key, ok: true, size: h.size, skipped: true });
-          continue;
-        }
-      }
-      const src = `${env.SUPABASE_URL}/storage/v1/object/public/materials/${key.split("/").map(encodeURIComponent).join("/")}`;
-      const r = await fetch(src);
-      if (!r.ok) {
-        results.push({ key, ok: false, status: r.status });
-        continue;
-      }
-      const len = r.headers.get("content-length");
-      const obj = await putStream(
-        env,
-        key,
-        r.body,
-        len != null ? parseInt(len, 10) : null,
-        r.headers.get("content-type"),
-        r.headers.get("cache-control"),
-      );
-      changed = true;
-      results.push({ key, ok: true, size: obj.size, contentType: r.headers.get("content-type") });
-    } catch (e) {
-      results.push({ key, ok: false, error: String((e && e.message) || e) });
-    }
-  }
-  if (changed) await invalidateUsage(env);
-  return json(req, { results });
 }
 
 async function upload(req, env) {
@@ -947,50 +914,32 @@ function r2Key(url) {
   }
 }
 
-async function backupMaterials(env, request) {
+async function backupMaterials(env) {
+  // Materials now live in the tiavanete-db D1 database (binding DB), shared with tiavanete-app.
   const result = new Map();
-  const url = new URL(`${env.SUPABASE_URL}/rest/v1/materials`);
-  url.search = new URLSearchParams({
-    select: "category,title,file_path,file_url,cover_url",
-    order: "id.asc",
-  });
-  for (let start = 0; ;) {
-    const response = await request(url, {
-      headers: {
-        apikey: env.SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-        Range: `${start}-${start + 999}`,
-        Prefer: "count=exact",
-      },
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`Leitura dos materiais: ${response.status}`);
+  const { results: materials } = await env.DB.prepare(
+    "SELECT category, title, file_path, file_url, cover_url FROM materials ORDER BY id",
+  ).all();
+  for (const material of materials) {
+    const label = material.category
+      ?.trim()
+      .replace(/[_/\\-]+/g, " ")
+      .trim();
+    const category =
+      CATEGORY_LABELS.get(material.category) ||
+      (label ? label[0].toLocaleUpperCase("pt-BR") + label.slice(1) : "Outros");
+    for (const key of [
+      r2Key(material.file_path) || material.file_path,
+      r2Key(material.file_url),
+    ]) {
+      if (key && !result.has(key))
+        result.set(key, { title: material.title, folders: [category] });
     }
-    const materials = await response.json();
-    for (const material of materials) {
-      const label = material.category
-        ?.trim()
-        .replace(/[_/\\-]+/g, " ")
-        .trim();
-      const category =
-        CATEGORY_LABELS.get(material.category) ||
-        (label ? label[0].toLocaleUpperCase("pt-BR") + label.slice(1) : "Outros");
-      for (const key of [
-        r2Key(material.file_path) || material.file_path,
-        r2Key(material.file_url),
-      ]) {
-        if (key && !result.has(key))
-          result.set(key, { title: material.title, folders: [category] });
-      }
-      const cover = r2Key(material.cover_url);
-      if (cover && !result.has(cover))
-        result.set(cover, { title: material.title, folders: [category, "Capas"] });
-    }
-    start += materials.length;
-    const total = Number(response.headers.get("Content-Range")?.split("/")[1]);
-    if (materials.length === 0 || !Number.isFinite(total) || start >= total) return result;
+    const cover = r2Key(material.cover_url);
+    if (cover && !result.has(cover))
+      result.set(cover, { title: material.title, folders: [category, "Capas"] });
   }
+  return result;
 }
 
 function backupDestination(key, materials, names) {
@@ -1092,7 +1041,7 @@ async function runBackup(env, { budget, scheduled = false }) {
     if (!summary.remaining) return summary;
 
     const drive = driveClient(token || (await googleAccessToken(env, request)), request);
-    const materials = await backupMaterials(env, request);
+    const materials = await backupMaterials(env);
     const names = new Map();
     const folders = new Map();
     const rootName = env.BACKUP_ROOT_NAME || "Backup Site Tia Vanete";
@@ -1438,7 +1387,6 @@ export default {
         if (admin.error) return json(req, { error: admin.error }, admin.status);
         return await usage(req, env, url.searchParams.get("fresh") === "1");
       }
-      if (url.pathname === "/migrate" && req.method === "POST") return await migrate(req, env);
       if (url.pathname === "/upload" && (req.method === "POST" || req.method === "PUT"))
         return await upload(req, env);
       if (url.pathname === "/object" && req.method === "DELETE") return await del(req, env);

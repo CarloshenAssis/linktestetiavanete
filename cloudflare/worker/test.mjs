@@ -1,12 +1,27 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import worker from "./worker.js";
 
 const R2_PUBLIC = "https://pub-e9be11aeab4a431e8dc85a854ae160fe.r2.dev";
 const WORKER_URL = "https://arquivos.example";
 const FRONTEND_ORIGIN = "https://tiavanete.vercel.app";
+const TEST_FILES_TOKEN_SECRET = "files-token-test-only";
 const FOLDER_TYPE = "application/vnd.google-apps.folder";
 const GMAIL_SEND = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
+
+function signFilesToken(claims = {}, secret = TEST_FILES_TOKEN_SECRET) {
+  const payload = {
+    sub: "admin-id",
+    email: "admin@example.com",
+    role: "admin",
+    exp: Math.floor(Date.now() / 1000) + 60,
+    ...claims,
+  };
+  const message = `v1.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const signature = createHmac("sha256", secret).update(message).digest("base64url");
+  return `${message}.${signature}`;
+}
 
 function parseMime(raw) {
   const [head, ...rest] = raw.split("\r\n\r\n");
@@ -43,6 +58,7 @@ function fixture(t, files = [], options = {}) {
   const copies = [];
   const emails = [];
   let listCalls = 0;
+  let materialReads = 0;
   let counter = 0;
   let multipartParts = 0;
 
@@ -58,14 +74,26 @@ function fixture(t, files = [], options = {}) {
     return value === undefined ? null : type === "json" ? JSON.parse(value) : value;
   };
   const env = {
-    SUPABASE_URL: "https://supabase.example",
-    SUPABASE_ANON_KEY: "anon",
-    MIGRATE_SECRET: "migration",
+    FILES_TOKEN_SECRET: TEST_FILES_TOKEN_SECRET,
     GOOGLE_CLIENT_ID: "client",
     GOOGLE_CLIENT_SECRET: "secret",
     ALLOWED_GOOGLE_EMAIL: "admin@example.com",
     ALERT_SENDER_EMAIL: "Sender@Example.com",
     PUBLIC_WORKER_URL: WORKER_URL,
+    DB: {
+      prepare(sql) {
+        assert.equal(
+          sql,
+          "SELECT category, title, file_path, file_url, cover_url FROM materials ORDER BY id",
+        );
+        return {
+          async all() {
+            materialReads++;
+            return { results: options.materials ?? [] };
+          },
+        };
+      },
+    },
     STATE: {
       async get(key, type) {
         return Array.isArray(key)
@@ -145,22 +173,6 @@ function fixture(t, files = [], options = {}) {
       const mime = Buffer.from(raw, "base64url").toString();
       emails.push({ method, httpHeaders: headers, raw: mime, ...parseMime(mime) });
       return Response.json({ id: "mail-id" }, { status: options.mailStatus ?? 200 });
-    }
-    if (url.pathname === "/auth/v1/user") {
-      return headers.get("Authorization") === "Bearer admin"
-        ? Response.json({ id: "admin-id" })
-        : new Response(null, { status: 401 });
-    }
-    if (url.pathname === "/rest/v1/user_roles") return Response.json([{ role: "admin" }]);
-    if (url.pathname === "/rest/v1/materials") {
-      assert.equal(headers.get("apikey"), "anon");
-      assert.equal(url.searchParams.get("select"), "category,title,file_path,file_url,cover_url");
-      return Response.json(options.materials ?? []);
-    }
-    if (url.pathname.startsWith("/storage/v1/object/public/materials/")) {
-      return new Response("migrated", {
-        headers: { "Content-Length": "8", "Content-Type": "text/plain" },
-      });
     }
     if (url.host === "oauth2.googleapis.com") {
       const grant = init.body.get("grant_type");
@@ -276,7 +288,11 @@ function fixture(t, files = [], options = {}) {
     return worker.fetch(
       new Request(WORKER_URL + path, {
         ...init,
-        headers: { Authorization: "Bearer admin", Origin: FRONTEND_ORIGIN, ...init.headers },
+        headers: {
+          Authorization: `Bearer ${signFilesToken()}`,
+          Origin: FRONTEND_ORIGIN,
+          ...init.headers,
+        },
       }),
       env,
     );
@@ -321,6 +337,9 @@ function fixture(t, files = [], options = {}) {
     get listCalls() {
       return listCalls;
     },
+    get materialReads() {
+      return materialReads;
+    },
     get multipartParts() {
       return multipartParts;
     },
@@ -335,33 +354,38 @@ function upload(body, method = "PUT") {
   };
 }
 
-test("health and legacy CORS, migration, HEAD and DELETE", async (t) => {
-  const f = fixture(t);
+test("health, CORS, removed migration route, HEAD and DELETE", async (t) => {
+  const f = fixture(t, [["arquivo.txt", 8]]);
   for (const path of ["/", "/health"]) {
     const response = await f.request(path);
     assert.deepEqual(await response.json(), { ok: true, publicBase: R2_PUBLIC });
     assert.equal(response.headers.get("Access-Control-Allow-Origin"), FRONTEND_ORIGIN);
   }
-  const preflight = await f.request("/upload", {
-    method: "OPTIONS",
-    headers: { Origin: "http://127.0.0.1:3000" },
-  });
-  assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:3000");
+  for (const origin of [
+    "https://tiavanete-app.carloshen.workers.dev",
+    FRONTEND_ORIGIN,
+    "https://tiavanete-preview.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+  ]) {
+    const preflight = await f.request("/upload", {
+      method: "OPTIONS",
+      headers: { Origin: origin, "Access-Control-Request-Headers": "authorization, content-type" },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), origin);
+    assert.equal(
+      preflight.headers.get("Access-Control-Allow-Headers"),
+      "Authorization, Content-Type, x-file-path",
+    );
+  }
   assert.equal(
     (await f.request("/", { headers: { Origin: "https://example.org" } })).headers.get(
       "Access-Control-Allow-Origin",
     ),
     null,
   );
-  const migration = await f.request("/migrate", {
-    method: "POST",
-    headers: { "x-migrate-secret": "migration" },
-    body: JSON.stringify({ keys: ["arquivo.txt"] }),
-  });
-  assert.deepEqual(await migration.json(), {
-    results: [{ key: "arquivo.txt", ok: true, size: 8, contentType: "text/plain" }],
-  });
+  assert.equal((await f.request("/migrate", { method: "POST" })).status, 404);
   const head = await f.request("/object?path=arquivo.txt", { method: "HEAD" });
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("x-size"), "8");
@@ -371,6 +395,28 @@ test("health and legacy CORS, migration, HEAD and DELETE", async (t) => {
   );
   assert.equal((await f.request("/object?path=arquivo.txt", { method: "HEAD" })).status, 404);
 });
+
+const uploadAuthCases = [
+  { name: "an expired token", status: 401, token: () => signFilesToken({ exp: 1 }) },
+  { name: "a bad signature", status: 401, token: () => signFilesToken({}, "wrong-test-key") },
+  { name: "a non-admin role", status: 401, token: () => signFilesToken({ role: "user" }) },
+  { name: "a missing signing secret", status: 503, missingSecret: true, token: signFilesToken },
+  { name: "a valid admin token", status: 200, token: signFilesToken },
+];
+
+for (const { name, status, token, missingSecret } of uploadAuthCases) {
+  test(`upload returns ${status} with ${name}`, async (t) => {
+    const f = fixture(t);
+    if (missingSecret) delete f.env.FILES_TOKEN_SECRET;
+    const init = upload("hello");
+    init.headers.Authorization = `Bearer ${token()}`;
+    const response = await f.request("/upload?path=auth.txt", init);
+    assert.equal(response.status, status);
+    const object = await f.env.BUCKET.head("auth.txt");
+    assert.equal(object?.size, status === 200 ? 5 : undefined);
+    assert.equal(f.calls.length, 0);
+  });
+}
 
 test("usage paginates R2, caches results and requires an admin", async (t) => {
   const f = fixture(
@@ -588,7 +634,7 @@ test("backup copies only new and changed keys, files by material, and respects t
   assert.equal(first.copied + first.remaining, files.length - 1);
   assert.ok(f.calls.length <= 40, `Chamadas externas: ${f.calls.length}`);
   assert.ok(f.calls.some(({ url, redirect }) => url.host.endsWith("googleapis.com") && redirect === "manual"));
-  assert.equal(f.calls.filter(({ url }) => url.pathname === "/rest/v1/materials").length, 1);
+  assert.equal(f.materialReads, 1);
   assert.deepEqual(
     f.copies.slice(0, 3).map(({ name }) => name),
     ["Lição - Abril.pdf", "Lição - Abril.png", "Lição - Abril (2).pdf"],

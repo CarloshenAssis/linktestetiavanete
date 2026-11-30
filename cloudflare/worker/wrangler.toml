@@ -8,6 +8,11 @@ keep_vars = true
 binding = "BUCKET"
 bucket_name = "tiavanete-materials"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "tiavanete-db"
+database_id = "f5b3541a-ddd2-4b43-8fbb-e6bbc62224e6"
+
 [[kv_namespaces]]
 binding = "STATE"
 id = "8f80ce5133724d7eb50d063c05972aa9"
@@ -16,7 +21,6 @@ id = "8f80ce5133724d7eb50d063c05972aa9"
 crons = ["*/10 6-8 * * *"]
 
 [vars]
-SUPABASE_URL = "https://ixoiwfqsyetyrivxrmbe.supabase.co"
 STORAGE_LIMIT_BYTES = "5368709120"
 ALLOWED_GOOGLE_EMAIL = "vanetedeoliveiramaffra@gmail.com"
 BACKUP_ROOT_NAME = "Backup Site Tia Vanete"
